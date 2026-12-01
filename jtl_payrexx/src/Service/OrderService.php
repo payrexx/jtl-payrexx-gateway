@@ -13,8 +13,12 @@ use stdClass;
 
 class OrderService
 {
-    public function setPaymentGatewayId(?int $orderId, int $gatewayId, ?string $orderHash): void
-    {
+    public function setPaymentGatewayId(
+        ?int $orderId,
+        int $gatewayId,
+        ?string $orderHash,
+        ?string $paymentSessionId = null
+    ): void {
         $payrexxPayment = new stdClass();
         $payrexxPayment->gateway_id = $gatewayId;
         $payrexxPayment->created_at = date('Y-m-d H:i:s');
@@ -24,8 +28,33 @@ class OrderService
         if ($orderHash) {
             $payrexxPayment->order_hash = $orderHash;
         }
+        if ($paymentSessionId) {
+            $payrexxPayment->payment_session_id = $paymentSessionId;
+        }
 
         Shop::Container()->getDB()->insert('plugin_jtl_payrexx_payments', $payrexxPayment);
+    }
+
+    /**
+     * The payment session (tzahlungsession.cZahlungsID) of a gateway created before the order
+     */
+    public function getPaymentSessionId(int $gatewayId, string $referenceId): string
+    {
+        $result = Shop::Container()->getDB()->queryPrepared(
+            'SELECT `payment_session_id`
+                FROM `plugin_jtl_payrexx_payments`
+                WHERE `gateway_id` = :gatewayId
+                    AND `order_hash` = :referenceId
+                    AND `payment_session_id` IS NOT NULL
+                ORDER BY `id` DESC
+                LIMIT 1',
+            [
+                ':gatewayId' => $gatewayId,
+                ':referenceId' => $referenceId,
+            ],
+            ReturnType::SINGLE_OBJECT
+        );
+        return is_object($result) ? (string) $result->payment_session_id : '';
     }
 
     public function getOrderGatewayId(string|int $orderId, int $gatewayId): int
@@ -48,7 +77,8 @@ class OrderService
         string $status,
         string $uuid = '',
         string $currency = '',
-        int $amount = 0
+        int $amount = 0,
+        int $confirmedAmount = 0
     ): void {
         $orderNewStatus = '';
         switch ($status) {
@@ -57,7 +87,48 @@ class OrderService
                 $comment = 'Awaiting payment';
                 break;
             case Transaction::CONFIRMED:
-                $orderNewStatus = \BESTELLUNG_STATUS_BEZAHLT;
+                // The amounts are only comparable in the order currency
+                $orderCurrency = $this->getOrderCurrency($order);
+                if ($currency !== '' && strcasecmp($currency, $orderCurrency) !== 0) {
+                    LoggerUtil::addLog(
+                        'Payrexx::handleTransactionStatus(): transaction currency does not match order '
+                            . $order->cBestellNr,
+                        [
+                            'currency' => $currency,
+                            'orderCurrency' => $orderCurrency,
+                        ]
+                    );
+                    // The merchant has to book the confirmed payment manually, once per transaction
+                    if (strpos((string) $order->cKommentar, $uuid) === false) {
+                        $this->updateOrderComment(
+                            $order,
+                            sprintf(
+                                'Confirmed payment not booked, transaction currency %s does not match order '
+                                    . 'currency %s (%s, %s %s)',
+                                $currency,
+                                $orderCurrency !== '' ? $orderCurrency : 'unknown',
+                                $uuid,
+                                number_format($amount / 100, 2, '.', ''),
+                                $currency
+                            )
+                        );
+                    }
+                    return;
+                }
+                // The cart can change after its gateway was created and a bank transfer can be paid in parts,
+                // so only the sum of all confirmed transactions of the gateway settles the order
+                $orderTotal = $this->getOrderTotal($order);
+                if ($confirmedAmount < $orderTotal) {
+                    LoggerUtil::addLog(
+                        'Payrexx::handleTransactionStatus(): confirmed amount does not cover order '
+                            . $order->cBestellNr,
+                        [
+                            'confirmedAmount' => $confirmedAmount,
+                            'orderTotal' => $orderTotal,
+                        ]
+                    );
+                    return;
+                }
                 $this->addIncommingPayment($order, $uuid, $currency, $amount);
                 return;
             case Transaction::REFUNDED:
@@ -98,6 +169,61 @@ class OrderService
             return;
         }
         $this->updateOrderStatus($order, $order->cStatus, $orderNewStatus, $comment);
+    }
+
+    /**
+     * Total in the order currency and minor units, calculated like the gateway amount
+     */
+    private function getOrderTotal(Bestellung $order): int
+    {
+        $currencyFactor = (float) $order->fWaehrungsFaktor;
+        if (empty($currencyFactor)) {
+            $currencyFactor = 1.0;
+        }
+        $paidAmount = $this->sumIncomingPayments($this->getIncomingPayments($order));
+        $openAmount = (float) $order->fGesamtsumme * $currencyFactor - $paidAmount;
+        $orderTotal = (int) round(round($openAmount, 2) * 100);
+        return $orderTotal;
+    }
+
+    /**
+     * ISO code of the order currency, also for orders that are not filled
+     */
+    private function getOrderCurrency(Bestellung $order): string
+    {
+        $currency = Shop::Container()->getDB()->select('twaehrung', 'kWaehrung', (int) $order->kWaehrung);
+        return (string) ($currency->cISO ?? '');
+    }
+
+    /**
+     * Payments by other providers, e.g. a JTL-Vouchers gift voucher, that reduce the amount to pay with Payrexx.
+     * Payments booked by this payment method itself and payments in another currency are left out.
+     */
+    public function getIncomingPayments(Bestellung $order): array
+    {
+        if (empty($order->kBestellung)) {
+            return [];
+        }
+        $incomingPayments = Shop::Container()->getDB()->queryPrepared(
+            'SELECT `ze`.`cZahlungsanbieter`, `ze`.`fBetrag`
+                FROM `tzahlungseingang` AS `ze`
+                JOIN `tbestellung` AS `b` ON `b`.`kBestellung` = `ze`.`kBestellung`
+                JOIN `twaehrung` AS `w` ON `w`.`kWaehrung` = `b`.`kWaehrung`
+                WHERE `ze`.`kBestellung` = :orderId
+                    AND `ze`.`cISO` = `w`.`cISO`
+                    AND `ze`.`cZahlungsanbieter` <> `b`.`cZahlungsartName`',
+            [
+                ':orderId' => (int) $order->kBestellung,
+            ],
+            ReturnType::ARRAY_OF_OBJECTS
+        );
+        return $incomingPayments;
+    }
+
+    public function sumIncomingPayments(array $incomingPayments): float
+    {
+        $amount = array_sum(array_map(fn ($payment) => (float) $payment->fBetrag, $incomingPayments));
+        return $amount;
     }
 
     private function transitionAllowed(int $currentStatus, int $newStatus): bool
@@ -185,13 +311,15 @@ class OrderService
             'Payrexx::addIncommingPayment(): process started: ' . $order->cBestellNr,
             $logData
         );
+        // The order can have further incoming payments (e.g. vouchers), so look for this transaction only
         $incommingPayment = Shop::Container()->getDB()->selectSingleRow(
             'tzahlungseingang',
             'kBestellung',
-            $order->kBestellung
+            $order->kBestellung,
+            'cHinweis',
+            $uuid
         );
-        // check the record for incomming payment for current order
-        if (!empty($incommingPayment->kZahlungseingang) && $incommingPayment->cHinweis == $uuid) {
+        if (!empty($incommingPayment->kZahlungseingang)) {
             return;
         }
         $paymentMethod = new Method($moduleId);
