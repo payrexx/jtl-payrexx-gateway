@@ -91,6 +91,7 @@ class Base extends Method
         $orderHash = $this->generateHash($order);
         $successUrl = $this->getReturnURL($order);
         $cancelUrl =  $this->getNotificationURL($orderHash) . '&cancelled';
+        $failedUrl = $this->getNotificationURL($orderHash) . '&failed';
         $incomingPayments = $this->orderService->getIncomingPayments($order);
         $basketItems = BasketUtil::getBasketDetails($order, $incomingPayments);
         $basketAmount = BasketUtil::getBasketAmount($basketItems);
@@ -151,6 +152,7 @@ class Base extends Method
             $currency,
             $successUrl,
             $cancelUrl,
+            $failedUrl,
             $this->pm,
             $basket,
             $purpose,
@@ -210,8 +212,16 @@ class Base extends Method
         parent::handleNotification($order, $hash, $args);
 
         if (isset($args['cancelled'])) {
+            $this->orderService->cancelUnpaidOrder($order);
             LoggerUtil::addLog(
                 'Payrexx::handleNotification(), Payment was cancelled: ' . $order->cBestellNr
+            );
+            $this->handleCancellation('jtl_after_order_payrexx_payment_cancelled');
+        }
+        if (isset($args['failed'])) {
+            // The shopper can still pay the gateway after a failed attempt, so the order stays open
+            LoggerUtil::addLog(
+                'Payrexx::handleNotification(), Payment failed: ' . $order->cBestellNr
             );
             $this->handleCancellation('jtl_after_order_payrexx_payment_cancelled');
         }

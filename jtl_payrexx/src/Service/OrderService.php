@@ -171,6 +171,17 @@ class OrderService
     }
 
     /**
+     * The shopper cancelled the payment page, so the order is cancelled unless it is paid already
+     */
+    public function cancelUnpaidOrder(Bestellung $order): void
+    {
+        if (!$this->transitionAllowed((int) $order->cStatus, \BESTELLUNG_STATUS_STORNO)) {
+            return;
+        }
+        $this->updateOrderStatus($order, (int) $order->cStatus, \BESTELLUNG_STATUS_STORNO);
+    }
+
+    /**
      * Total in the order currency and minor units, calculated like the gateway amount
      */
     private function getOrderTotal(Bestellung $order): int
