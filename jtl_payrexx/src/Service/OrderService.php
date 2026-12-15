@@ -148,15 +148,14 @@ class OrderService
                 $comment = 'Payment was partially refunded (' . $uuid . ')';
                 break;
             case Transaction::EXPIRED:
-            case Transaction::DECLINED:
-            case Transaction::ERROR:
                 $orderNewStatus = \BESTELLUNG_STATUS_STORNO;
                 $comment = 'Payment was failed.';
                 break;
+            case Transaction::DECLINED:
+            case Transaction::ERROR:
             case Transaction::CANCELLED:
-                $orderNewStatus = \BESTELLUNG_STATUS_STORNO;
-                $comment = 'Payment was cancelled';
-                break;
+                // The shopper can still pay the gateway after a failed attempt, so the order stays open
+                return;
         }
 
         $allowedRefundStatuses = ['refunded', 'partially-refunded'];

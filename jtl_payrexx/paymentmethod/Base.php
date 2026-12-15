@@ -13,7 +13,6 @@ use JTL\Checkout\OrderHandler;
 use JTL\Plugin\PluginInterface;
 use JTL\Session\Frontend;
 use JTL\Shop;
-use Payrexx\Models\Response\Transaction;
 use Plugin\jtl_payrexx\Service\OrderService;
 use Plugin\jtl_payrexx\Service\PayrexxApiService;
 use Plugin\jtl_payrexx\Service\WebhookOrderService;
@@ -197,7 +196,9 @@ class Base extends Method
             );
             return true;
         }
-        $this->handleCancellation('jtl_before_order_payrexx_payment_cancelled');
+        // The checkout keeps the payment method, so that the webhook can still create the order if the shopper pays
+        // the gateway after the failed attempt
+        $this->handleCancellation('jtl_before_order_payrexx_payment_cancelled', false);
         return false;
     }
 
@@ -209,11 +210,6 @@ class Base extends Method
         parent::handleNotification($order, $hash, $args);
 
         if (isset($args['cancelled'])) {
-            $this->orderService->handleTransactionStatus(
-                $order,
-                Transaction::CANCELLED
-            );
-
             LoggerUtil::addLog(
                 'Payrexx::handleNotification(), Payment was cancelled: ' . $order->cBestellNr
             );
@@ -350,7 +346,7 @@ class Base extends Method
     /**
      * Handle payment cancellation
      */
-    private function handleCancellation(string $messageKey): void
+    private function handleCancellation(string $messageKey, bool $editPaymentMethod = true): void
     {
         $langCode = $_SESSION['currentLanguage']->iso ?? 'eng';
         $errorMessage = $this->plugin->getLocalization()->getTranslation(
@@ -368,7 +364,11 @@ class Base extends Method
         }
 
         $linkHelper = Shop::Container()->getLinkService();
-        \header('Location: ' . $linkHelper->getStaticRoute('bestellvorgang.php') . '?editZahlungsart=1');
+        $url = $linkHelper->getStaticRoute('bestellvorgang.php');
+        if ($editPaymentMethod) {
+            $url .= '?editZahlungsart=1';
+        }
+        \header('Location: ' . $url);
         exit();
     }
 }
