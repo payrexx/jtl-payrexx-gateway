@@ -361,4 +361,20 @@ class OrderService
         );
         return $result === false ? null : $result;
     }
+
+    /**
+     * The gateway referenceId is stored as order_hash, whether it is the order number or the order hash
+     */
+    public function isGatewayReference(string $referenceId): bool
+    {
+        $result = Shop::Container()->getDB()->queryPrepared(
+            'SELECT `id`
+                FROM `plugin_jtl_payrexx_payments`
+                WHERE `order_hash` = :referenceId
+                LIMIT 1',
+            [':referenceId' => $referenceId],
+            ReturnType::SINGLE_OBJECT
+        );
+        return is_object($result);
+    }
 }

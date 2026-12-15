@@ -85,7 +85,7 @@ class Dispatcher
             $verify = $this->orderService->getOrderGatewayId($referenceId, $gatewayId);
             LoggerUtil::addLog("Payrexx:processWebhookResponse(), process getOrderGatewayId() finished");
             if (!$verify) {
-                $this->sendResponse('Verification failed');
+                $this->sendVerificationFailed($transaction, $referenceId);
             }
             // Payrexx only retries failed webhooks, so a gateway that cannot be fetched must not end with a 200
             $gateway = $this->payrexxApiService->getPayrexxGateway($gatewayId);
@@ -98,7 +98,7 @@ class Dispatcher
                     'Payrexx:processWebhookResponse(), transaction ' . $transaction->getId()
                         . ' does not belong to a gateway of order ' . $referenceId
                 );
-                $this->sendResponse('Verification failed');
+                $this->sendVerificationFailed($transaction, $referenceId);
             }
             $order = null;
             LoggerUtil::addLog(
@@ -166,6 +166,40 @@ class Dispatcher
             $referenceId = (string) ($transaction->getInvoice()['referenceId'] ?? '');
         }
         return $referenceId;
+    }
+
+    /**
+     * Payrexx only retries failed webhooks, so a payment or refund for an order of this shop must not end with a 200.
+     * Webhooks of other shops or channels of the same Payrexx instance keep the 200 and do not show up as failed.
+     */
+    private function sendVerificationFailed(Transaction $transaction, string $referenceId): void
+    {
+        $moneyStatuses = [
+            Transaction::CONFIRMED,
+            Transaction::REFUNDED,
+            Transaction::PARTIALLY_REFUNDED,
+        ];
+        $responseCode = 200;
+        if (
+            in_array($transaction->getStatus(), $moneyStatuses, true)
+            && $this->isReferenceOfShop($referenceId)
+        ) {
+            $responseCode = 500;
+        }
+        LoggerUtil::addLog(
+            'Payrexx:processWebhookResponse(), verification failed: ' . $referenceId
+                . ', status ' . $transaction->getStatus() . ', response ' . $responseCode
+        );
+        $this->sendResponse('Verification failed', [], $responseCode);
+    }
+
+    private function isReferenceOfShop(string $referenceId): bool
+    {
+        if ($this->orderService->isGatewayReference($referenceId)) {
+            return true;
+        }
+        $webhookOrderService = new WebhookOrderService($this->orderService);
+        return $webhookOrderService->getOrderByNumber($referenceId) !== null;
     }
 
     /**
