@@ -198,6 +198,9 @@ class Base extends Method
             );
             return true;
         }
+        if (isset($args['failed'])) {
+            $this->redirectToGatewayForRetry($hash);
+        }
         // The checkout keeps the payment method, so that the webhook can still create the order if the shopper pays
         // the gateway after the failed attempt
         $this->handleCancellation('jtl_before_order_payrexx_payment_cancelled', false);
@@ -219,10 +222,13 @@ class Base extends Method
             $this->handleCancellation('jtl_after_order_payrexx_payment_cancelled');
         }
         if (isset($args['failed'])) {
-            // The shopper can still pay the gateway after a failed attempt, so the order stays open
             LoggerUtil::addLog(
                 'Payrexx::handleNotification(), Payment failed: ' . $order->cBestellNr
             );
+            // Without the gateway the shopper can only order again, so this order must not stay payable
+            if ($this->redirectToGatewayForRetry($hash)) {
+                $this->orderService->cancelUnpaidOrder($order);
+            }
             $this->handleCancellation('jtl_after_order_payrexx_payment_cancelled');
         }
 
@@ -351,6 +357,30 @@ class Base extends Method
         echo '<!DOCTYPE html><html><head><meta charset="utf-8">' . $refresh
             . '<title>' . $message . '</title></head><body><p>' . $message . '</p></body></html>';
         exit();
+    }
+
+    /**
+     * The gateway stays payable after a failed attempt. Retrying on it keeps the shopper from creating a second order
+     * for the same basket. Returns whether the order may be cancelled, because no retry on the gateway is possible.
+     */
+    private function redirectToGatewayForRetry(string $hash): bool
+    {
+        $payrexxOrder = $_SESSION['payrexxOrder'] ?? [];
+        $orderHash = (string) ($payrexxOrder['orderHash'] ?? '');
+        // The shop passes the payment session hash without its leading underscore
+        if ($orderHash === '' || ltrim($orderHash, '_') !== ltrim($hash, '_')) {
+            return true;
+        }
+        $gateway = $this->payrexxApiService->getPayrexxGateway((int) ($payrexxOrder['gatewayId'] ?? 0));
+        if (!$gateway) {
+            // The gateway can still be paid, so an unknown state must not cancel the order
+            return false;
+        }
+        if ($gateway->getStatus() === 'waiting' && $gateway->getLink()) {
+            \header('Location: ' . $gateway->getLink());
+            exit();
+        }
+        return $gateway->getStatus() !== 'confirmed';
     }
 
     /**
