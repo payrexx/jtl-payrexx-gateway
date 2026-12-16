@@ -72,6 +72,36 @@ class OrderService
         return $info?->gateway_id ?? 0;
     }
 
+    /**
+     * The latest gateway of an order, or of a payment session whose order is not created yet
+     */
+    public function getLatestGatewayId(int $orderId, string $paymentSessionId): int
+    {
+        $conditions = [];
+        $params = [];
+        if ($orderId > 0) {
+            $conditions[] = '`order_id` = :orderId';
+            $params[':orderId'] = $orderId;
+        }
+        if ($paymentSessionId !== '') {
+            $conditions[] = '`payment_session_id` = :paymentSessionId';
+            $params[':paymentSessionId'] = $paymentSessionId;
+        }
+        if ($conditions === []) {
+            return 0;
+        }
+        $result = Shop::Container()->getDB()->queryPrepared(
+            'SELECT `gateway_id`
+                FROM `plugin_jtl_payrexx_payments`
+                WHERE ' . implode(' OR ', $conditions) . '
+                ORDER BY `id` DESC
+                LIMIT 1',
+            $params,
+            ReturnType::SINGLE_OBJECT
+        );
+        return is_object($result) ? (int) $result->gateway_id : 0;
+    }
+
     public function handleTransactionStatus(
         Bestellung $order,
         string $status,

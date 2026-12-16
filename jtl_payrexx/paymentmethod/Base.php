@@ -226,7 +226,7 @@ class Base extends Method
                 'Payrexx::handleNotification(), Payment failed: ' . $order->cBestellNr
             );
             // Without the gateway the shopper can only order again, so this order must not stay payable
-            if ($this->redirectToGatewayForRetry($hash)) {
+            if ($this->redirectToGatewayForRetry($hash, (int) $order->kBestellung)) {
                 $this->orderService->cancelUnpaidOrder($order);
             }
             $this->handleCancellation('jtl_after_order_payrexx_payment_cancelled');
@@ -363,15 +363,13 @@ class Base extends Method
      * The gateway stays payable after a failed attempt. Retrying on it keeps the shopper from creating a second order
      * for the same basket. Returns whether the order may be cancelled, because no retry on the gateway is possible.
      */
-    private function redirectToGatewayForRetry(string $hash): bool
+    private function redirectToGatewayForRetry(string $hash, int $orderId = 0): bool
     {
-        $payrexxOrder = $_SESSION['payrexxOrder'] ?? [];
-        $orderHash = (string) ($payrexxOrder['orderHash'] ?? '');
-        // The shop passes the payment session hash without its leading underscore
-        if ($orderHash === '' || ltrim($orderHash, '_') !== ltrim($hash, '_')) {
+        $gatewayId = $this->getGatewayIdForRetry($hash, $orderId);
+        if ($gatewayId === 0) {
             return true;
         }
-        $gateway = $this->payrexxApiService->getPayrexxGateway((int) ($payrexxOrder['gatewayId'] ?? 0));
+        $gateway = $this->payrexxApiService->getPayrexxGateway($gatewayId);
         if (!$gateway) {
             // The gateway can still be paid, so an unknown state must not cancel the order
             return false;
@@ -381,6 +379,22 @@ class Base extends Method
             exit();
         }
         return $gateway->getStatus() !== 'confirmed';
+    }
+
+    /**
+     * The shop session can be gone (timeout, return in another browser), so the gateway stored with the order or
+     * its payment session is the fallback
+     */
+    private function getGatewayIdForRetry(string $hash, int $orderId): int
+    {
+        // The shop passes the payment session hash without its leading underscore
+        $paymentSessionId = ltrim($hash, '_');
+        $payrexxOrder = $_SESSION['payrexxOrder'] ?? [];
+        $orderHash = ltrim((string) ($payrexxOrder['orderHash'] ?? ''), '_');
+        if ($orderHash !== '' && $orderHash === $paymentSessionId) {
+            return (int) ($payrexxOrder['gatewayId'] ?? 0);
+        }
+        return $this->orderService->getLatestGatewayId($orderId, $paymentSessionId);
     }
 
     /**
