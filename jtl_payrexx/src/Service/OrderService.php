@@ -72,6 +72,36 @@ class OrderService
         return $info?->gateway_id ?? 0;
     }
 
+    /**
+     * The latest gateway of an order, or of a payment session whose order is not created yet
+     */
+    public function getLatestGatewayId(int $orderId, string $paymentSessionId): int
+    {
+        $conditions = [];
+        $params = [];
+        if ($orderId > 0) {
+            $conditions[] = '`order_id` = :orderId';
+            $params[':orderId'] = $orderId;
+        }
+        if ($paymentSessionId !== '') {
+            $conditions[] = '`payment_session_id` = :paymentSessionId';
+            $params[':paymentSessionId'] = $paymentSessionId;
+        }
+        if ($conditions === []) {
+            return 0;
+        }
+        $result = Shop::Container()->getDB()->queryPrepared(
+            'SELECT `gateway_id`
+                FROM `plugin_jtl_payrexx_payments`
+                WHERE ' . implode(' OR ', $conditions) . '
+                ORDER BY `id` DESC
+                LIMIT 1',
+            $params,
+            ReturnType::SINGLE_OBJECT
+        );
+        return is_object($result) ? (int) $result->gateway_id : 0;
+    }
+
     public function handleTransactionStatus(
         Bestellung $order,
         string $status,
@@ -148,15 +178,14 @@ class OrderService
                 $comment = 'Payment was partially refunded (' . $uuid . ')';
                 break;
             case Transaction::EXPIRED:
-            case Transaction::DECLINED:
-            case Transaction::ERROR:
                 $orderNewStatus = \BESTELLUNG_STATUS_STORNO;
                 $comment = 'Payment was failed.';
                 break;
+            case Transaction::DECLINED:
+            case Transaction::ERROR:
             case Transaction::CANCELLED:
-                $orderNewStatus = \BESTELLUNG_STATUS_STORNO;
-                $comment = 'Payment was cancelled';
-                break;
+                // The shopper can still pay the gateway after a failed attempt, so the order stays open
+                return;
         }
 
         $allowedRefundStatuses = ['refunded', 'partially-refunded'];
@@ -169,6 +198,17 @@ class OrderService
             return;
         }
         $this->updateOrderStatus($order, $order->cStatus, $orderNewStatus, $comment);
+    }
+
+    /**
+     * The shopper cancelled the payment page, so the order is cancelled unless it is paid already
+     */
+    public function cancelUnpaidOrder(Bestellung $order): void
+    {
+        if (!$this->transitionAllowed((int) $order->cStatus, \BESTELLUNG_STATUS_STORNO)) {
+            return;
+        }
+        $this->updateOrderStatus($order, (int) $order->cStatus, \BESTELLUNG_STATUS_STORNO);
     }
 
     /**

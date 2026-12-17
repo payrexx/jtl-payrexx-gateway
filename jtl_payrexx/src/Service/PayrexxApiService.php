@@ -48,6 +48,7 @@ class PayrexxApiService
         string $currency,
         string $successUrl,
         string $cancelUrl,
+        string $failedUrl,
         string $pm,
         array $basket,
         string $purpose,
@@ -63,7 +64,7 @@ class PayrexxApiService
         $gateway->setAmount((int)(string)($totalAmount * 100));
         $gateway->setCurrency($currency);
         $gateway->setSuccessRedirectUrl($successUrl);
-        $gateway->setFailedRedirectUrl($cancelUrl);
+        $gateway->setFailedRedirectUrl($failedUrl);
         $gateway->setCancelRedirectUrl($cancelUrl);
         $gateway->setSkipResultPage(true);
         $gateway->setLookAndFeelProfile($this->lookAndFeelId ?? null);

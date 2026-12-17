@@ -13,7 +13,6 @@ use JTL\Checkout\OrderHandler;
 use JTL\Plugin\PluginInterface;
 use JTL\Session\Frontend;
 use JTL\Shop;
-use Payrexx\Models\Response\Transaction;
 use Plugin\jtl_payrexx\Service\OrderService;
 use Plugin\jtl_payrexx\Service\PayrexxApiService;
 use Plugin\jtl_payrexx\Service\WebhookOrderService;
@@ -92,6 +91,7 @@ class Base extends Method
         $orderHash = $this->generateHash($order);
         $successUrl = $this->getReturnURL($order);
         $cancelUrl =  $this->getNotificationURL($orderHash) . '&cancelled';
+        $failedUrl = $this->getNotificationURL($orderHash) . '&failed';
         $incomingPayments = $this->orderService->getIncomingPayments($order);
         $basketItems = BasketUtil::getBasketDetails($order, $incomingPayments);
         $basketAmount = BasketUtil::getBasketAmount($basketItems);
@@ -152,6 +152,7 @@ class Base extends Method
             $currency,
             $successUrl,
             $cancelUrl,
+            $failedUrl,
             $this->pm,
             $basket,
             $purpose,
@@ -197,7 +198,12 @@ class Base extends Method
             );
             return true;
         }
-        $this->handleCancellation('jtl_before_order_payrexx_payment_cancelled');
+        if (isset($args['failed'])) {
+            $this->redirectToGatewayForRetry($hash);
+        }
+        // The checkout keeps the payment method, so that the webhook can still create the order if the shopper pays
+        // the gateway after the failed attempt
+        $this->handleCancellation('jtl_before_order_payrexx_payment_cancelled', false);
         return false;
     }
 
@@ -209,14 +215,20 @@ class Base extends Method
         parent::handleNotification($order, $hash, $args);
 
         if (isset($args['cancelled'])) {
-            $this->orderService->handleTransactionStatus(
-                $order,
-                Transaction::CANCELLED
-            );
-
+            $this->orderService->cancelUnpaidOrder($order);
             LoggerUtil::addLog(
                 'Payrexx::handleNotification(), Payment was cancelled: ' . $order->cBestellNr
             );
+            $this->handleCancellation('jtl_after_order_payrexx_payment_cancelled');
+        }
+        if (isset($args['failed'])) {
+            LoggerUtil::addLog(
+                'Payrexx::handleNotification(), Payment failed: ' . $order->cBestellNr
+            );
+            // Without the gateway the shopper can only order again, so this order must not stay payable
+            if ($this->redirectToGatewayForRetry($hash, (int) $order->kBestellung)) {
+                $this->orderService->cancelUnpaidOrder($order);
+            }
             $this->handleCancellation('jtl_after_order_payrexx_payment_cancelled');
         }
 
@@ -348,9 +360,47 @@ class Base extends Method
     }
 
     /**
+     * The gateway stays payable after a failed attempt. Retrying on it keeps the shopper from creating a second order
+     * for the same basket. Returns whether the order may be cancelled, because no retry on the gateway is possible.
+     */
+    private function redirectToGatewayForRetry(string $hash, int $orderId = 0): bool
+    {
+        $gatewayId = $this->getGatewayIdForRetry($hash, $orderId);
+        if ($gatewayId === 0) {
+            return true;
+        }
+        $gateway = $this->payrexxApiService->getPayrexxGateway($gatewayId);
+        if (!$gateway) {
+            // The gateway can still be paid, so an unknown state must not cancel the order
+            return false;
+        }
+        if ($gateway->getStatus() === 'waiting' && $gateway->getLink()) {
+            \header('Location: ' . $gateway->getLink());
+            exit();
+        }
+        return $gateway->getStatus() !== 'confirmed';
+    }
+
+    /**
+     * The shop session can be gone (timeout, return in another browser), so the gateway stored with the order or
+     * its payment session is the fallback
+     */
+    private function getGatewayIdForRetry(string $hash, int $orderId): int
+    {
+        // The shop passes the payment session hash without its leading underscore
+        $paymentSessionId = ltrim($hash, '_');
+        $payrexxOrder = $_SESSION['payrexxOrder'] ?? [];
+        $orderHash = ltrim((string) ($payrexxOrder['orderHash'] ?? ''), '_');
+        if ($orderHash !== '' && $orderHash === $paymentSessionId) {
+            return (int) ($payrexxOrder['gatewayId'] ?? 0);
+        }
+        return $this->orderService->getLatestGatewayId($orderId, $paymentSessionId);
+    }
+
+    /**
      * Handle payment cancellation
      */
-    private function handleCancellation(string $messageKey): void
+    private function handleCancellation(string $messageKey, bool $editPaymentMethod = true): void
     {
         $langCode = $_SESSION['currentLanguage']->iso ?? 'eng';
         $errorMessage = $this->plugin->getLocalization()->getTranslation(
@@ -368,7 +418,11 @@ class Base extends Method
         }
 
         $linkHelper = Shop::Container()->getLinkService();
-        \header('Location: ' . $linkHelper->getStaticRoute('bestellvorgang.php') . '?editZahlungsart=1');
+        $url = $linkHelper->getStaticRoute('bestellvorgang.php');
+        if ($editPaymentMethod) {
+            $url .= '?editZahlungsart=1';
+        }
+        \header('Location: ' . $url);
         exit();
     }
 }
