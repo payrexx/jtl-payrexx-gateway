@@ -1,4 +1,6 @@
 <script>
+    const getLoginUrl = (platformUrl) => 'https://login.' + platformUrl + '?action=connect&plugin_id=32';
+
     const createPopup = (platformUrl) => {
         const popupWidth = 900;
         const popupHeight = 900;
@@ -24,9 +26,8 @@
 
         const params = "width=" + popupWidth + ",height=" + popupHeight + ",top=" + top + ",left=" + left + ",resizable=no,scrollbars=yes"
 
-        const url = 'https://login.' + platformUrl + '?action=connect&plugin_id=32';
         return window.open(
-            url,
+            getLoginUrl(platformUrl),
             'Connect Payrexx',
             params
         );
@@ -44,15 +45,20 @@
     }
 
     let popup;
+    // Login window opened by the connect button and the origin it was opened on
+    let connectWindow = null;
+    let connectOrigin = null;
     const handleConnectPayrexx = (event) => {
         const platformUrl = $('[name="payrexx_platform"]').val();
         if (!popup) {
             popup = createPopup(platformUrl);
+            connectWindow = popup;
+            connectOrigin = new URL(getLoginUrl(platformUrl)).origin;
 
             // handle closing of popup without message from window
             let popupCheck;
             popupCheck = setInterval(() => {
-                if (popup.closed) {
+                if (!popup || popup.closed) {
                     popup = null;
                     clearInterval(popupCheck);
                 }
@@ -86,6 +92,11 @@
         $('#connectPayrexxButton').on('click', handleConnectPayrexx);
 
         window.addEventListener('message', function (event) {
+            // Only the login window opened above may send the credentials
+            if (!connectWindow || event.source !== connectWindow || event.origin !== connectOrigin) {
+                return;
+            }
+
             popup = null;
             if (!event.data || !event.data.instance) {
                 return;
@@ -94,6 +105,7 @@
             const data = {
                 payrexx_instance: event.data.instance.name,
                 payrexx_api_key: event.data.instance.apikey,
+                jtl_token: '{$connectToken|escape:"javascript"}',
             };
 
             request('{$postConnectUrl}', data, (result) => {
