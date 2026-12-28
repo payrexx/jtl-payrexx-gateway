@@ -201,7 +201,7 @@ class OrderService
     }
 
     /**
-     * The shopper cancelled the payment page, so the order is cancelled unless it is paid already
+     * The shopper cancelled the payment page, so the order is cancelled unless it is paid or shipped already
      */
     public function cancelUnpaidOrder(Bestellung $order): void
     {
@@ -271,13 +271,19 @@ class OrderService
         if ($currentStatus === $newStatus) {
             return false;
         }
+        // A payment status must not cancel or reopen an order that is paid or already on its way to the customer
+        $completedStatuses = [
+            \BESTELLUNG_STATUS_BEZAHLT,
+            \BESTELLUNG_STATUS_VERSANDT,
+            \BESTELLUNG_STATUS_TEILVERSANDT,
+        ];
         switch ($newStatus) {
             case \BESTELLUNG_STATUS_STORNO:
-                return !in_array($currentStatus, [\BESTELLUNG_STATUS_BEZAHLT]);
+                return !in_array($currentStatus, $completedStatuses);
             case \BESTELLUNG_STATUS_BEZAHLT:
                 return !in_array($currentStatus, [\BESTELLUNG_STATUS_STORNO]);
             case \BESTELLUNG_STATUS_IN_BEARBEITUNG:
-                return !in_array($currentStatus, [\BESTELLUNG_STATUS_BEZAHLT]);
+                return !in_array($currentStatus, $completedStatuses);
         }
         return true;
     }
