@@ -133,6 +133,9 @@ class PayrexxBackendTabRenderer
             (object)['cWert' => $data['payrexx_api_key']]
         );
 
+        // the plugin object with its settings is cached, without this the old credentials stay in use
+        Shop::Container()->getCache()->flushTags([\CACHING_GROUP_PLUGIN . '_' . $this->plugin->getID()]);
+
         echo json_encode(['success' => true, 'message' => 'connect']);
         exit();
     }

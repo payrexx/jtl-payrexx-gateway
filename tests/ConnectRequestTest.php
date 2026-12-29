@@ -28,6 +28,8 @@ namespace JTL {
     {
         public static function Container() { return new self(); }
         public function getDB() { return $this; }
+        public function getCache() { return $this; }
+        public function flushTags(array $tags) { $GLOBALS['px_stored']['flushed'] = $tags; }
         public function update($table, $keys, $values, $row) { $GLOBALS['px_stored'][$values[1]] = $row->cWert; }
     }
 }
@@ -70,6 +72,7 @@ namespace {
         $_SERVER['CONTENT_TYPE'] = $contentType;
         $_GET = ['act' => 'connect'];
         $GLOBALS['px_stored'] = [];
+        define('CACHING_GROUP_PLUGIN', 'plgn');
         register_shutdown_function(fn() => print('|' . json_encode($GLOBALS['px_stored'])));
         require __DIR__ . '/../jtl_payrexx/adminmenu/PayrexxBackendTabRenderer.php';
         stream_wrapper_unregister('php');
@@ -88,7 +91,7 @@ namespace {
         $case = json_encode([json_encode($data), $contentType]);
         $output = (string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' ' . escapeshellarg($case));
         [$response, $values] = explode('|', $output) + ['', ''];
-        $ok = json_decode($values, true) === ($stored ? ['payrexx_instance' => 'shop', 'payrexx_api_key' => 'key'] : [])
+        $ok = json_decode($values, true) === ($stored ? ['payrexx_instance' => 'shop', 'payrexx_api_key' => 'key', 'flushed' => ['plgn_1']] : [])
             && isset(json_decode($response, true)['success']) === $stored;
         $ok ? $passed++ : $failed++;
         echo ($ok ? '  PASS  ' : '  FAIL  ') . $name . ($ok ? '' : "\n        -> $output") . "\n";
