@@ -2,6 +2,7 @@
 
 namespace Plugin\jtl_payrexx\adminmenu;
 
+use JTL\Helpers\Form;
 use JTL\Plugin\PluginInterface;
 use JTL\Shop;
 use JTL\DB\DbInterface;
@@ -61,6 +62,7 @@ class PayrexxBackendTabRenderer
         $this->smarty
             ->assign('postValidateCredentialsUrl', $baseUrl . '&act=validate')
             ->assign('postConnectUrl', $baseUrl . '&act=connect')
+            ->assign('connectToken', $_SESSION['jtl_token'] ?? '')
             ->assign('payrexx_api_key', $this->plugin->getConfig()->getValue('payrexx_api_key') ?? '')
             ->assign('payrexx_instance', $this->plugin->getConfig()->getValue('payrexx_instance') ?? '')
             ->assign('languageTexts', $langTexts);
@@ -98,6 +100,17 @@ class PayrexxBackendTabRenderer
     private function handleConnectPayrexx()
     {
         $data = json_decode(file_get_contents('php://input'), true);
+        $token = $data['jtl_token'] ?? '';
+        if (
+            stripos($_SERVER['CONTENT_TYPE'] ?? '', 'application/json') !== 0
+            || !is_string($token)
+            || !Form::validateToken($token)
+        ) {
+            http_response_code(403);
+            echo json_encode(['error' => true, 'message' => 'error']);
+            exit();
+        }
+
         if (!$data['payrexx_instance'] || !$data['payrexx_api_key']) {
             echo json_encode(['error' => true, 'message' => 'error']);
             exit();
@@ -119,6 +132,9 @@ class PayrexxBackendTabRenderer
             [$this->plugin->getID(), 'payrexx_api_key', $currentApiKey],
             (object)['cWert' => $data['payrexx_api_key']]
         );
+
+        // the plugin object with its settings is cached, without this the old credentials stay in use
+        Shop::Container()->getCache()->flushTags([\CACHING_GROUP_PLUGIN . '_' . $this->plugin->getID()]);
 
         echo json_encode(['success' => true, 'message' => 'connect']);
         exit();
